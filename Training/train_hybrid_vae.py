@@ -1,4 +1,4 @@
-"""train_hybrid_vae.py — Reproduce the paper's Hybrid VAE (Correlator d3) training.
+"""train_hybrid_vae.py — Reproduce the paper's Hybrid VAE training.
 """
 from __future__ import annotations
 import argparse, math, sys, time
@@ -11,7 +11,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader, TensorDataset, random_split
 
-from hybrid_vae import HybridVAECorrelator
+from hybrid_vae import HybridVAE
 from qae import normalize_features
 
 
@@ -59,7 +59,7 @@ def main():
     train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True)
     val_loader   = DataLoader(val_ds,   batch_size=args.batch_size, shuffle=False)
 
-    model = HybridVAECorrelator().to(device)
+    model = HybridVAE().to(device)
     print(f"Trainable parameters: {sum(p.numel() for p in model.parameters())}")
     opt = torch.optim.Adam(model.parameters(), lr=args.lr)
 
@@ -74,7 +74,7 @@ def main():
             b = b.to(device)
             opt.zero_grad()
             recon, z_mean, z_logv = model(b)
-            loss, r, k = HybridVAECorrelator.loss_fn(b, recon, z_mean, z_logv, beta)
+            loss, r, k = HybridVAE.loss_fn(b, recon, z_mean, z_logv, beta)
             loss.backward(); opt.step()
             t_loss += loss.item(); t_recon += r.item(); t_kl += k.item(); nb += 1
         train_loss = t_loss / nb
@@ -85,7 +85,7 @@ def main():
             for (b,) in val_loader:
                 b = b.to(device)
                 recon, z_mean, z_logv = model(b)
-                loss, _, _ = HybridVAECorrelator.loss_fn(b, recon, z_mean, z_logv, beta)
+                loss, _, _ = HybridVAE.loss_fn(b, recon, z_mean, z_logv, beta)
                 v_loss += loss.item(); vn += 1
         val_loss = v_loss / vn
 

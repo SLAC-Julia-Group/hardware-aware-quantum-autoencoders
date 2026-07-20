@@ -121,10 +121,10 @@ class QAEBlock(nn.Module):
 
 
 # ---------------------------------------------------------------------------
-# Full QAE (Fast) model — 5 blocks, S6 anomaly score
+# Full QAE model — 5 blocks, S6 anomaly score
 # ---------------------------------------------------------------------------
-class QAEFast(nn.Module):
-    """The paper's deployed QAE (Fast) model. 23 trainable quantum parameters."""
+class QAE(nn.Module):
+    """The paper's deployed QAE model. 23 trainable quantum parameters."""
     N_TRASH = 9   # 1 (MET) + 2 (ele) + 2 (mu) + 2 (jet0) + 2 (jet1)
 
     def __init__(self, device: str = "default.qubit"):
@@ -161,9 +161,9 @@ class QAEFast(nn.Module):
 if __name__ == "__main__":
     # Sanity check: build the model and encode a random batch.
     torch.set_default_dtype(torch.float64)
-    m = QAEFast()
+    m = QAE()
     n_params = sum(p.numel() for p in m.parameters())
-    print(f"QAE (Fast) built. Trainable parameters: {n_params}")   # → 23
+    print(f"QAE built. Trainable parameters: {n_params}")   # → 23
     x = normalize_features(np.random.uniform(0, 100, (4, 56)))
     x_t = torch.tensor(x, dtype=torch.float64)
     p = m.per_wire_trash_prob(x_t).detach().numpy()

@@ -12,8 +12,8 @@ import numpy as np
 import sklearn.metrics as sk
 import torch
 
-from qae import QAEFast, normalize_features
-from hybrid_vae import HybridVAECorrelator
+from qae import QAE, normalize_features
+from hybrid_vae import HybridVAE
 
 SIGNAL_FILES = {
     "A→4ℓ":       "Ato4l_lepFilter_13TeV.h5",
@@ -31,7 +31,7 @@ def load_events(h5_path: str, start: int = 0, n: int | None = None) -> np.ndarra
 
 
 @torch.no_grad()
-def encode_qae(model: QAEFast, x_np: np.ndarray, device, batch: int = 1024) -> np.ndarray:
+def encode_qae(model: QAE, x_np: np.ndarray, device, batch: int = 1024) -> np.ndarray:
     """Return the per-wire (N, 9) trash probability matrix."""
     out = []
     for s in range(0, len(x_np), batch):
@@ -41,7 +41,7 @@ def encode_qae(model: QAEFast, x_np: np.ndarray, device, batch: int = 1024) -> n
 
 
 @torch.no_grad()
-def encode_hybrid_vae(model: HybridVAECorrelator, x_np: np.ndarray, device,
+def encode_hybrid_vae(model: HybridVAE, x_np: np.ndarray, device,
                       batch: int = 512) -> np.ndarray:
     """Return the (N, 3) latent mean matrix."""
     out = []
@@ -83,14 +83,14 @@ def main():
 
     ck = torch.load(args.ckpt, map_location=device, weights_only=False)
     is_qae = ("mu" in ck and "isig" in ck)
-    print(f"Detected model: {'QAE (Fast)' if is_qae else 'Hybrid VAE (Correlator d3)'}")
+    print(f"Detected model: {'QAE' if is_qae else 'Hybrid VAE'}")
 
     if is_qae:
-        model = QAEFast().to(device)
+        model = QAE().to(device)
         model.load_state_dict(ck["model_state_dict"]); model.eval()
         mu, isig = np.asarray(ck["mu"]), np.asarray(ck["isig"])
     else:
-        model = HybridVAECorrelator().to(device)
+        model = HybridVAE().to(device)
         model.load_state_dict(ck["model_state_dict"]); model.eval()
     bg_start, bg_n = args.bg_test_start, args.bg_test_n
 
@@ -99,10 +99,10 @@ def main():
     x_bg = load_events(args.bg_h5, bg_start, bg_n)
     if is_qae:
         p_bg = encode_qae(model, x_bg, device)
-        bg_scores = QAEFast.anomaly_score(p_bg, mu, isig)
+        bg_scores = QAE.anomaly_score(p_bg, mu, isig)
     else:
         z_bg = encode_hybrid_vae(model, x_bg, device)
-        bg_scores = HybridVAECorrelator.anomaly_score_ckl(z_bg)
+        bg_scores = HybridVAE.anomaly_score_ckl(z_bg)
 
     # ---- Per-signal scoring + metrics --------------------------------------
     print(f"\n{'signal':>8s}  {'AUC':>6s}  {'TPR@1e-3':>9s}  {'TPR@1e-4':>9s}  {'TPR@1e-5':>9s}")
@@ -111,10 +111,10 @@ def main():
         x_sig = load_events(str(Path(args.sig_dir) / fname))
         if is_qae:
             p_sig = encode_qae(model, x_sig, device)
-            sig_scores = QAEFast.anomaly_score(p_sig, mu, isig)
+            sig_scores = QAE.anomaly_score(p_sig, mu, isig)
         else:
             z_sig = encode_hybrid_vae(model, x_sig, device)
-            sig_scores = HybridVAECorrelator.anomaly_score_ckl(z_sig)
+            sig_scores = HybridVAE.anomaly_score_ckl(z_sig)
         print_metrics(name, bg_scores, sig_scores)
 
 

@@ -1,5 +1,5 @@
 // cpp_inference/hybrid_vae/include/HYBRID_VAE_Inference.h
-// Public API for the 1-4-4-5-5 correlator-d3 HYBRID_VAE.
+// Public API for the 1-4-4-5-5 HYBRID_VAE.
 
 #ifndef HYBRID_VAE_INFERENCE_H
 #define HYBRID_VAE_INFERENCE_H

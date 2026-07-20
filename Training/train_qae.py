@@ -1,4 +1,4 @@
-"""train_qae_fast.py — Reproduce the paper's QAE (Fast) training.
+"""train_qae.py — Reproduce the paper's QAE training.
 """
 from __future__ import annotations
 import argparse, sys, time
@@ -11,7 +11,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader, TensorDataset, random_split, Subset
 
-from qae import QAEFast, normalize_features
+from qae import QAE, normalize_features
 
 
 def load_bg(h5_path: str, start: int, n: int) -> np.ndarray:
@@ -23,7 +23,7 @@ def load_bg(h5_path: str, start: int, n: int) -> np.ndarray:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bg-h5", required=True, help="Path to background_for_training.h5")
-    ap.add_argument("--out-dir", default="results/qae_fast")
+    ap.add_argument("--out-dir", default="results/qae")
     ap.add_argument("--train-pool-start", type=int, default=0)
     ap.add_argument("--train-pool-n",     type=int, default=2_000_000)
     ap.add_argument("--val-fraction",     type=float, default=0.10)
@@ -51,7 +51,7 @@ def main():
     train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True)
     val_loader   = DataLoader(val_ds,   batch_size=args.batch_size, shuffle=False)
 
-    model = QAEFast().to(device)
+    model = QAE().to(device)
     print(f"Trainable parameters: {sum(p.numel() for p in model.parameters())}")
     opt = torch.optim.Adam(model.parameters(), lr=args.lr)
     sched = torch.optim.lr_scheduler.ReduceLROnPlateau(
@@ -112,8 +112,8 @@ def main():
         "model_state_dict": model.state_dict(),
         "mu": mu, "isig": isig,
         "cfg": vars(args), "best_val": best_val,
-    }, out_dir / "qae_fast.pt")
-    print(f"Saved to {out_dir / 'qae_fast.pt'}")
+    }, out_dir / "qae.pt")
+    print(f"Saved to {out_dir / 'qae.pt'}")
 
 
 if __name__ == "__main__":

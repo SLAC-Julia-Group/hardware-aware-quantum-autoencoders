@@ -3,7 +3,7 @@
 // Architecture + fixed-point config for the deployed HYBRID_VAE 1-4-4-5-5
 // CORRELATOR d=3 (Extended Variational AutoEncoder) tn4ad kernel.
 //
-// Source model: extended_quantum_vae jet_design="correlator" at depth=3.
+// Source model: HYBRID_VAE.
 // SW reference: /sdf/home/i/ivange/qvae/cpp_inference/hybrid_vae/  (vendored
 // alongside as src/hybrid_vae_inference_ref.cpp + include/
 // hybrid_vae_*.h for the in-process csim HW-vs-SW check).

@@ -1,6 +1,4 @@
-"""hybrid_vae.py — Quantum-Classical Hybrid Variational Autoencoder (Correlator d3).
-
-
+"""hybrid_vae.py — Quantum-Classical Hybrid Variational Autoencoder.
 """
 from __future__ import annotations
 
@@ -107,10 +105,10 @@ class HybridVAEBlock(nn.Module):
 
 
 # ---------------------------------------------------------------------------
-# Full Hybrid VAE (Correlator d3): quantum encoder + classical MLP + decoder
+# Full Hybrid VAE: quantum encoder + classical MLP + decoder
 # ---------------------------------------------------------------------------
-class HybridVAECorrelator(nn.Module):
-    """Paper's deployed Hybrid VAE (Correlator d3)."""
+class HybridVAE(nn.Module):
+    """Paper's deployed Hybrid VAE."""
     INPUT_DIM  = 56
     HIDDEN_DIM = 16
     LATENT_DIM = 3
@@ -179,12 +177,12 @@ class HybridVAECorrelator(nn.Module):
 
 if __name__ == "__main__":
     torch.set_default_dtype(torch.float64)
-    m = HybridVAECorrelator()
+    m = HybridVAE()
     n_q = sum(p.numel() for n, p in m.named_parameters()
               if n.endswith(".weights"))
     n_c = sum(p.numel() for n, p in m.named_parameters()
               if not n.endswith(".weights"))
-    print(f"Hybrid VAE (Correlator d3): {n_q} quantum + {n_c} classical = {n_q + n_c} total parameters")
+    print(f"Hybrid VAE: {n_q} quantum + {n_c} classical = {n_q + n_c} total parameters")
     x = normalize_features(np.random.uniform(0, 100, (4, 56)))
     x_t = torch.tensor(x, dtype=torch.float64)
     z_mean, z_logv, q = m.encode(x_t)

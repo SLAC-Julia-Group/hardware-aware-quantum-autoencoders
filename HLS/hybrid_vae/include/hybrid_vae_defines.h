@@ -3,7 +3,7 @@
 // Extended Quantum VAE that recovers the 1-4-4-10 baseline performance with
 // only 23 extra quantum parameters (Ato4l AUC=0.927, TPR@1e-5=6.06%).
 //
-// Source model: extended_quantum_vae jet_design="correlator" at depth=3.
+// Source model: HYBRID_VAE.
 // vs the existing extended_vae port (1-4-4-10, depth=2):
 //   * 5 sub-blocks instead of 4 — 10-qubit jet → 5-qubit jet0 + 5-qubit jet1
 //   * DEPTH 3 (was 2) on every block

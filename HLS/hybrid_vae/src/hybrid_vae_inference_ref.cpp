@@ -1,5 +1,5 @@
 // cpp_inference/hybrid_vae/src/hybrid_vae_inference_ref.cpp
-// Reference kernel for the 1-4-4-5-5 correlator-d3 HYBRID_VAE.
+// Reference kernel for the 1-4-4-5-5 HYBRID_VAE.
 //
 // Per-block circuit pattern:
 //   MET (1q):

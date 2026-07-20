@@ -1,6 +1,6 @@
 // src/QML_QAE.cc
 //
-// HYBRID_VAE 1-4-4-5-5 correlator d=3 — fixed-point HLS kernel.
+// HYBRID_VAE 1-4-4-5-5 — fixed-point HLS kernel.
 //
 // Architecture and gate sequence: see hybrid_vae_inference_ref.cpp.
 // Per-block circuits in one sentence each:
