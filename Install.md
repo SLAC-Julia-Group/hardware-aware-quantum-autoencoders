@@ -35,41 +35,33 @@ python training.py --model-type qae \
 
 ## Vitis HLS (FPGA synthesis)
 
-Required only for the `HLS/*/` firmware trees:
+Required only for the `HLS/*/` kernels:
 
 - **Vitis HLS 2023.1** (tested version). Later versions likely work but timing
   numbers were reported against 2023.1.
 - Target device: **Xilinx Alveo U200** (`xcu200-fsgd2104-2-e`), 5.5 ns clock.
 
-Source the environment before running synthesis:
+Source the Vitis HLS environment:
 
 ```bash
 source /opt/Xilinx/Vitis_HLS/2023.1/settings64.sh   # adjust to your install
-# or use the shim included in each tree:
-source HLS/qae/setup.sh
 ```
 
-Then from a firmware tree:
-
-```bash
-cd HLS/qae/firmware/shared/tn4ad/
-make csim       # bit-exact vs C++ SW reference (fast)
-make csynth     # HLS synthesis: latency + resource reports
-make cosim      # RTL/C cosim (slow, verifies pipelined RTL)
-make export_ip  # emit .zip IP for Vivado
-```
-
-Reports land in `firmware/build/tn4ad_prj/solution1/syn/report/`.
+Each `HLS/<model>/` folder contains just `include/` and `src/` — drop them
+into your own Vitis HLS project. The top-level function is `tn4ad` in
+`src/QML_QAE.cc`. `src/Test.cc` is a testbench that diffs the HLS output
+against the CPU reference (`src/*_inference_ref.cpp`) for bit-exact csim
+regression.
 
 ## CPU C++ reference (optional)
 
-Each HLS tree ships with a plain C++ software reference kernel used for csim
-regression. To build and run it standalone:
+Each HLS folder ships with a plain C++ software reference kernel. To build
+and run it standalone:
 
 ```bash
 g++ -O3 -std=c++17 \
-    -I HLS/qae/firmware/shared/tn4ad/include \
-    HLS/qae/firmware/shared/tn4ad/src/qae_inference_ref.cpp \
+    -I HLS/qae/include \
+    HLS/qae/src/qae_inference_ref.cpp \
     <your_driver>.cpp -o qae_sw
 ```
 

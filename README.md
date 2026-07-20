@@ -31,18 +31,12 @@ against the *A → 4ℓ* signal, and hand-ported to synthesizable C++ for Vitis 
 │   ├── environment.yml                 # conda env
 │   └── requirements.txt                # pip alternative
 ├── HLS/
-│   ├── hybrid_vae/                     # Vitis HLS firmware tree — hybrid VAE
-│   │   ├── firmware/shared/tn4ad/          # HLS kernel (src/include/tcl/Makefile)
-│   │   ├── OPTIMIZATIONS.md                # per-step latency/area log
-│   │   ├── LATENCY_IMPROVEMENT_{PLAN,RESULTS}.md
-│   │   ├── plots/                          # csynth resource + latency figures
-│   │   └── setup.sh                        # environment shim
-│   └── qae/                            # Vitis HLS firmware tree — QAE
-│       ├── firmware/shared/tn4ad/
-│       ├── OPTIMIZATIONS.md
-│       ├── LATENCY_IMPROVEMENT_{PLAN,RESULTS}.md
-│       ├── plots/
-│       └── setup.sh
+│   ├── hybrid_vae/                     # HLS kernel — hybrid VAE
+│   │   ├── include/                        # HYBRID_VAE_Inference.h, weights, defines, …
+│   │   └── src/                            # QML_QAE.cc top, Test.cc, SW reference
+│   └── qae/                            # HLS kernel — QAE
+│       ├── include/                        # QAE_Inference.h, weights, defines, …
+│       └── src/                            # QML_QAE.cc top, Test.cc, SW reference
 ├── Install.md                      # environment + tool setup notes
 └── README.md
 ```
@@ -70,23 +64,14 @@ python eval.py --model-type qae
 
 Model checkpoints, plots, and metrics are written to `Training/outputs/`.
 
-## Quick start — HLS synthesis
+## HLS kernels
 
-Each model has an independent, self-contained Vitis HLS firmware tree. Both
-share the same `tn4ad` HLS scaffold (top-level function `tn4ad`) and the same
-AXI-Stream signature.
-
-```bash
-cd HLS/qae/firmware/shared/tn4ad/
-source ../../../setup.sh          # picks up Vitis HLS 2023.1
-make csim                         # bit-exact regression vs C++ SW reference
-make csynth                       # HLS synthesis → resource + latency reports
-make cosim                        # RTL/C co-simulation (slow)
-make export_ip                    # emit IP zip
-```
-
-Same recipe for `HLS/hybrid_vae/`. See each tree's `OPTIMIZATIONS.md` for the
-per-pragma latency/area log.
+Each model ships as a pair of `include/` + `src/` folders — plain C++ that
+targets Vitis HLS 2023.1 (Alveo U200, 5.5 ns clock). Drop them into your own
+HLS project (any `tn4ad`-style scaffold works); the top-level function is
+`tn4ad` in `src/QML_QAE.cc`, and `src/Test.cc` is a CSV-writing testbench that
+diffs the HLS output against the CPU reference (`src/*_inference_ref.cpp`) for
+bit-exact regression.
 
 ## Results snapshot
 
@@ -99,7 +84,7 @@ background test set):
 | `qae`         | 0.87  | ~5%            | ~0.47 µs / event (DATAFLOW II=85, steady state) |
 
 Both fit inside a single SLR of the U200 with WNS ≥ 0 at the 5.5 ns target
-clock. Detailed synthesis logs are in each tree's `OPTIMIZATIONS.md`.
+clock.
 
 ## Data
 
