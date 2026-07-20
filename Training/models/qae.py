@@ -1,388 +1,170 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
+"""qae.py — Quantum Autoencoder (Fast) model as deployed in the paper.
 
 """
-Architecture #2A + Option B (Mahalanobis):
-- Background-only training objective: "clean the trash qubits" per particle block
-- No classical decoder, no KL.
-- Per-event block scores s = [s_MET, s_e, s_mu, s_j] in R^4
-- Fit (mu, Sigma) on background scores; anomaly score = 0.5 * (s-mu)^T Sigma^{-1} (s-mu)
-
-This is a drop-in style rewrite using your earlier PennyLane/PyTorch patterns:
-angle encoding (RX/RY/RZ) + CNOT ladder + depth trainable RX per wire.
-
-Notes:
-- Uses float64 for PennyLane backprop compatibility.
-- Presence masking: for standardized data you should NOT use (x != 0) as a padding mask.
-  This implementation accepts optional presence masks; if you don't pass them, it assumes "all present".
-"""
-
 from __future__ import annotations
 
-from typing import Dict, Optional, Tuple
+import math
+from typing import Sequence
 
+import numpy as np
 import torch
 import torch.nn as nn
 import pennylane as qml
 
+# ---------------------------------------------------------------------------
+# Physics normalization
+# ---------------------------------------------------------------------------
+PT_LOG_MAX = 8.0
+ETA_MAX = 3.0
+PI = math.pi
 
-def _trash_excitation_from_z(z_expvals: torch.Tensor) -> torch.Tensor:
+
+def normalize_features(x: np.ndarray) -> np.ndarray:
+    """Map raw (56-feature) CMS Open-Data-ADC2021 events to circuit-ready angles.
+
+    Feature layout: [MET pt, MET φ, 4× ele pt, 4× ele η, 4× ele φ,
+                     4× μ pt,  4× μ η,  4× μ φ,
+                     10× jet pt, 10× jet η, 10× jet φ]  (56 total)
+
+    Mapping (fixed, non-data-driven):
+      pt  → π · clip(log(pt + 1) / 8, 0, 1)
+      η   → π · clip(η / 3, −1, 1)
+      φ   → clip(φ, −π, π)
     """
-    Convert PauliZ expectation values into "trash excitation probability proxy":
-      p(|1>) = (1 - <Z>)/2
-    Works elementwise.
+    x = x.astype(np.float64).copy()
+    PT_IDX  = [0]  + list(range(2, 6))   + list(range(14, 18)) + list(range(26, 36))
+    ETA_IDX = list(range(6, 10))          + list(range(18, 22)) + list(range(36, 46))
+    PHI_IDX = [1]  + list(range(10, 14))  + list(range(22, 26)) + list(range(46, 56))
+    x[..., PT_IDX]  = np.clip(np.log(np.maximum(x[..., PT_IDX], 1e-6) + 1) / PT_LOG_MAX,
+                              0, 1) * PI
+    x[..., ETA_IDX] = np.clip(x[..., ETA_IDX] / ETA_MAX, -1, 1) * PI
+    x[..., PHI_IDX] = np.clip(x[..., PHI_IDX], -PI, PI)
+    return x
 
-    z_expvals: (...,) in [-1, 1]
-    returns: (...,) in [0, 1]
+
+# Particle → (pt, eta, phi) feature indices for each sub-block.
+_MET_IDX  = [(0,  None, 1)]                                          # 1 particle
+_ELE_IDX  = [(2, 6, 10), (3, 7, 11), (4, 8, 12), (5, 9, 13)]         # 4 particles
+_MU_IDX   = [(14, 18, 22), (15, 19, 23), (16, 20, 24), (17, 21, 25)]
+_JET0_IDX = [(26+k, 36+k, 46+k) for k in range(5)]                   # jets 0..4
+_JET1_IDX = [(31+k, 41+k, 51+k) for k in range(5)]                   # jets 5..9
+
+
+# ---------------------------------------------------------------------------
+# Quantum sub-block (depth-1, RX-only, no re-upload, trainable-δ CRX ring)
+# ---------------------------------------------------------------------------
+def _make_block_qnode(n_wires: int, particle_slots: Sequence, has_eta: bool,
+                      device: str = "default.qubit"):
+    """Build a torch-interfaced PennyLane qnode for one particle-type block.
+
+    Circuit (depth=1, no data re-upload):
+      1. Initial data encoding per particle:
+           for wire k: (has_eta ? RX(η_k)) · RY(pt_k) · RZ(φ_k)
+      2. One layer of trainable RX(θ_k) per wire.
+      3. If n_wires > 1: CRX(π/2 + δ) ring entangler.
+
+    Args:
+      n_wires: number of qubits in this block (1, 4, or 5).
+      particle_slots: list of (pt_idx, eta_idx, phi_idx) tuples, len == n_wires.
+      has_eta: False for MET (which has no η measurement), True otherwise.
+      device: PennyLane device name.
+
+    Returns:
+      A qnode taking (x[56], weights[n_wires], delta_scalar) and returning
+      ⟨Z⟩ on every wire.
     """
-    return 0.5 * (1.0 - z_expvals)
+    dev = qml.device(device, wires=n_wires)
+
+    @qml.qnode(dev, interface="torch", diff_method="backprop")
+    def circuit(x, weights, delta):
+        # 1. Initial data encoding (only once — "no re-upload")
+        for k, (pt_i, eta_i, phi_i) in enumerate(particle_slots):
+            if has_eta:
+                qml.RX(x[..., eta_i], wires=k)
+            qml.RY(x[..., pt_i], wires=k)
+            qml.RZ(x[..., phi_i], wires=k)
+        # 2. Trainable RX layer
+        for k in range(n_wires):
+            qml.RX(weights[k], wires=k)
+        # 3. Trainable-δ CRX ring (skip for 1-qubit block)
+        if n_wires > 1:
+            angle = math.pi / 2 + delta
+            for k in range(n_wires):
+                qml.CRX(angle, wires=[k, (k + 1) % n_wires])
+        return [qml.expval(qml.PauliZ(k)) for k in range(n_wires)]
+    return circuit
 
 
-# Feature index mapping for 56-feature input:
-# PT:  MET=0, e0-e3=2-5, μ0-μ3=14-17, j0-j9=26-35
-# Eta: MET=N/A, e0-e3=6-9, μ0-μ3=18-21, j0-j9=36-45
-# Phi: MET=1, e0-e3=10-13, μ0-μ3=22-25, j0-j9=46-55
-
-PARTICLE_INDICES = {
-    # (pt_idx, eta_idx, phi_idx) - eta_idx is None for MET
-    'MET': (0, None, 1),
-    'e0': (2, 6, 10),
-    'e1': (3, 7, 11),
-    'e2': (4, 8, 12),
-    'e3': (5, 9, 13),
-    'mu0': (14, 18, 22),
-    'mu1': (15, 19, 23),
-    'mu2': (16, 20, 24),
-    'mu3': (17, 21, 25),
-    'j0': (26, 36, 46),
-    'j1': (27, 37, 47),
-    'j2': (28, 38, 48),
-    'j3': (29, 39, 49),
-    'j4': (30, 40, 50),
-    'j5': (31, 41, 51),
-    'j6': (32, 42, 52),
-    'j7': (33, 43, 53),
-    'j8': (34, 44, 54),
-    'j9': (35, 45, 55),
-}
-
-
-class ParticleQAEEncoder(nn.Module):
-    """
-    Particle-wise QAE-style encoder:
-      - MET: 1 qubit
-      - Electrons: 4 qubits
-      - Muons: 4 qubits
-      - Jets: 10 qubits
-
-    Each block returns PauliZ expectations ONLY on trash wires.
-    """
-
-    def __init__(self, depth: int = 2, device: str = "default.qubit"):
+class QAEBlock(nn.Module):
+    """One sub-block of the QAE. Trainable: n_wires RX angles + 1 δ scalar."""
+    def __init__(self, n_wires: int, particle_slots: Sequence,
+                 has_eta: bool, has_entangler: bool = True,
+                 device: str = "default.qubit"):
         super().__init__()
-        self.depth = int(depth)
-        self.device_name = device
+        self.n_wires = n_wires
+        self.has_entangler = has_entangler and n_wires > 1
+        # Number of trash wires = ⌈0.4 · n_wires⌉  (block-local convention).
+        self.n_trash = int(math.ceil(0.4 * n_wires))
+        # Trash wires are the LAST self.n_trash wires of the block (in v4 convention).
+        self.trash_wires = list(range(n_wires - self.n_trash, n_wires))
+        # Trainable parameters: small init to keep the circuit near identity at t=0.
+        self.weights = nn.Parameter(0.1 * torch.randn(n_wires, dtype=torch.float64))
+        # Trainable δ: added to π/2 for the CRX ring. Zero-init.
+        self.delta   = nn.Parameter(torch.zeros(1, dtype=torch.float64))
+        self._qnode  = _make_block_qnode(n_wires, particle_slots, has_eta, device)
 
-        # Particle assignments for each block - standard layout
-        self.met_particles = ['MET']
-        self.ele_particles = ['e0', 'e1', 'e2', 'e3']
-        self.mu_particles = ['mu0', 'mu1', 'mu2', 'mu3']
-        self.jet_particles = ['j0', 'j1', 'j2', 'j3', 'j4', 'j5', 'j6', 'j7', 'j8', 'j9']
-
-        # Latent/trash wire assignments
-        self.met_latent = []
-        self.met_trash = [0]
-        
-        self.ele_latent = [0, 1]
-        self.ele_trash = [2, 3]
-        
-        self.mu_latent = [0, 1]
-        self.mu_trash = [2, 3]
-        
-        self.jet_latent = [0, 1, 2, 3, 4, 5]
-        self.jet_trash = [6, 7, 8, 9]
-
-        self._qnodes = {}
-        self._build_circuits()
-
-        # Trainable parameters
-        self.met_weights = nn.Parameter(0.01 * torch.randn(1 * 1, dtype=torch.float64))    # depth=1
-        self.ele_weights = nn.Parameter(0.01 * torch.randn(1 * 4, dtype=torch.float64))    # depth=1, 4 qubits
-        self.mu_weights  = nn.Parameter(0.01 * torch.randn(1 * 4, dtype=torch.float64))    # depth=1, 4 qubits
-        self.jet_weights = nn.Parameter(0.01 * torch.randn(4 * 10, dtype=torch.float64))   # depth=4, 10 qubits
-
-    def _build_circuits(self):
-        """Build quantum circuits for each particle block."""
-        ele_latent = self.ele_latent
-        ele_trash = self.ele_trash
-        mu_latent = self.mu_latent
-        mu_trash = self.mu_trash
-        jet_latent = self.jet_latent
-        jet_trash = self.jet_trash
-
-        # MET circuit (1 qubit)
-        met_dev = qml.device(self.device_name, wires=1)
-
-        @qml.qnode(met_dev, interface="torch", diff_method="backprop")
-        def qnode_met(pt, phi, weights):
-            qml.RY(pt, wires=0)
-            qml.RZ(phi, wires=0)
-            for d in range(1):  # depth = 1
-                qml.RY(weights[d], wires=0)
-            return qml.expval(qml.PauliZ(0))
-
-        self._qnodes["met"] = qnode_met
-
-        # Electron circuit (4 qubits)
-        ele_dev = qml.device(self.device_name, wires=4)
-
-        @qml.qnode(ele_dev, interface="torch", diff_method="backprop")
-        def qnode_ele(pt_vec, eta_vec, phi_vec, weights):
-            for k in range(4):
-                qml.RX(eta_vec[:, k], wires=k)
-                qml.RY(pt_vec[:, k], wires=k)
-                qml.RZ(phi_vec[:, k], wires=k)
-            for d in range(1):  # depth = 1
-                for t in ele_trash:
-                    for l in ele_latent:
-                        qml.CNOT(wires=[t, l])
-                base = d * 4
-                for k in range(4):
-                    qml.RY(weights[base + k], wires=k)
-                for l in ele_latent:
-                    for t in ele_trash:
-                        qml.CNOT(wires=[l, t])
-            return [qml.expval(qml.PauliZ(w)) for w in ele_trash]
-
-        self._qnodes["ele"] = qnode_ele
-
-        # Muon circuit (4 qubits)
-        mu_dev = qml.device(self.device_name, wires=4)
-
-        @qml.qnode(mu_dev, interface="torch", diff_method="backprop")
-        def qnode_mu(pt_vec, eta_vec, phi_vec, weights):
-            for k in range(4):
-                qml.RX(eta_vec[:, k], wires=k)
-                qml.RY(pt_vec[:, k], wires=k)
-                qml.RZ(phi_vec[:, k], wires=k)
-            for d in range(1):  # depth = 1
-                for t in mu_trash:
-                    for l in mu_latent:
-                        qml.CNOT(wires=[t, l])
-                base = d * 4
-                for k in range(4):
-                    qml.RY(weights[base + k], wires=k)
-                for l in mu_latent:
-                    for t in mu_trash:
-                        qml.CNOT(wires=[l, t])
-            return [qml.expval(qml.PauliZ(w)) for w in mu_trash]
-
-        self._qnodes["mu"] = qnode_mu
-
-        # Jet circuit (10 qubits)
-        jet_dev = qml.device(self.device_name, wires=10)
-
-        @qml.qnode(jet_dev, interface="torch", diff_method="backprop")
-        def qnode_jet(pt_vec, eta_vec, phi_vec, weights):
-            for k in range(10):
-                qml.RX(eta_vec[:, k], wires=k)
-                qml.RY(pt_vec[:, k], wires=k)
-                qml.RZ(phi_vec[:, k], wires=k)
-            for d in range(4):  # depth = 4
-                for t in jet_trash:
-                    for l in jet_latent:
-                        qml.CNOT(wires=[t, l])
-                base = d * 10
-                for k in range(10):
-                    qml.RY(weights[base + k], wires=k)
-                for l in jet_latent:
-                    for t in jet_trash:
-                        qml.CNOT(wires=[l, t])
-            return [qml.expval(qml.PauliZ(w)) for w in jet_trash]
-
-        self._qnodes["jet"] = qnode_jet
-
-    def _extract_block_inputs(self, x: torch.Tensor, particles: list) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Extract pt, eta, phi for a list of particles from the 56-feature input."""
-        batch = x.shape[0]
-        
-        pt_list = []
-        eta_list = []
-        phi_list = []
-        
-        for p in particles:
-            pt_idx, eta_idx, phi_idx = PARTICLE_INDICES[p]
-            pt_list.append(x[:, pt_idx])
-            if eta_idx is not None:
-                eta_list.append(x[:, eta_idx])
-            else:
-                # MET has no eta, use zeros
-                eta_list.append(torch.zeros(batch, dtype=x.dtype, device=x.device))
-            phi_list.append(x[:, phi_idx])
-        
-        pt = torch.stack(pt_list, dim=1)    # (batch, n_particles)
-        eta = torch.stack(eta_list, dim=1)  # (batch, n_particles)
-        phi = torch.stack(phi_list, dim=1)  # (batch, n_particles)
-        
-        return pt, eta, phi
-
-    def forward(self, x: torch.Tensor) -> Dict[str, torch.Tensor]:
-        """
-        Returns dict of trash Z expectations per block.
-          - met: (batch, 1)
-          - ele: (batch, 2)
-          - mu:  (batch, 2)
-          - jet: (batch, 4)
-        """
-        orig_device = x.device
-        x = x.to(torch.float64)
-
-        out: Dict[str, torch.Tensor] = {}
-
-        # MET
-        pt_met, eta_met, phi_met = self._extract_block_inputs(x, self.met_particles)
-        met_z = self._qnodes["met"](pt_met[:, 0], phi_met[:, 0], self.met_weights)
-        if met_z.dim() == 1:
-            met_z = met_z.unsqueeze(1)
-        out["met"] = (met_z.real if met_z.is_complex() else met_z).to(orig_device)
-
-        # Electrons
-        pt_ele, eta_ele, phi_ele = self._extract_block_inputs(x, self.ele_particles)
-        ele_z_list = self._qnodes["ele"](pt_ele, eta_ele, phi_ele, self.ele_weights)
-        ele_z = torch.stack(ele_z_list, dim=1)
-        out["ele"] = (ele_z.real if ele_z.is_complex() else ele_z).to(orig_device)
-
-        # Muons
-        pt_mu, eta_mu, phi_mu = self._extract_block_inputs(x, self.mu_particles)
-        mu_z_list = self._qnodes["mu"](pt_mu, eta_mu, phi_mu, self.mu_weights)
-        mu_z = torch.stack(mu_z_list, dim=1)
-        out["mu"] = (mu_z.real if mu_z.is_complex() else mu_z).to(orig_device)
-
-        # Jets
-        pt_jet, eta_jet, phi_jet = self._extract_block_inputs(x, self.jet_particles)
-        jet_z_list = self._qnodes["jet"](pt_jet, eta_jet, phi_jet, self.jet_weights)
-        jet_z = torch.stack(jet_z_list, dim=1)
-        out["jet"] = (jet_z.real if jet_z.is_complex() else jet_z).to(orig_device)
-
-        return out
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Return per-wire trash excitation probabilities: p_i = (1 − ⟨Z_i⟩)/2."""
+        z = torch.stack(list(self._qnode(x, self.weights, self.delta[0])), dim=-1)
+        p = 0.5 * (1.0 - z)                                          # (batch, n_wires)
+        return p[..., self.trash_wires]                              # (batch, n_trash)
 
 
-class ParticleQAEAnomalyModel(nn.Module):
-    """
-    Wraps the particle-wise QAE encoder and provides:
-      - training loss: background-only trash cleaning
-      - block scores s(x) in R^4
-      - Option B anomaly score: Mahalanobis distance in block-score space
+# ---------------------------------------------------------------------------
+# Full QAE (Fast) model — 5 blocks, S6 anomaly score
+# ---------------------------------------------------------------------------
+class QAEFast(nn.Module):
+    """The paper's deployed QAE (Fast) model. 23 trainable quantum parameters."""
+    N_TRASH = 9   # 1 (MET) + 2 (ele) + 2 (mu) + 2 (jet0) + 2 (jet1)
 
-    You must call `fit_background_stats(...)` after training (or using a held-out background set)
-    to set mu and precision (Sigma^{-1}).
-    """
-
-    def __init__(self, depth: int = 2, eps: float = 1e-6):
+    def __init__(self, device: str = "default.qubit"):
         super().__init__()
-        self.encoder = ParticleQAEEncoder(depth=depth)
-        self.eps = float(eps)
+        self.met  = QAEBlock(1, _MET_IDX,  has_eta=False, has_entangler=False, device=device)
+        self.ele  = QAEBlock(4, _ELE_IDX,  has_eta=True,                       device=device)
+        self.mu   = QAEBlock(4, _MU_IDX,   has_eta=True,                       device=device)
+        self.jet0 = QAEBlock(5, _JET0_IDX, has_eta=True,                       device=device)
+        self.jet1 = QAEBlock(5, _JET1_IDX, has_eta=True,                       device=device)
 
-        # Buffers for Option B scoring
-        self.register_buffer("mu", torch.zeros(4, dtype=torch.float64))
-        self.register_buffer("precision", torch.eye(4, dtype=torch.float64))
-        self._stats_fitted = False
+    def per_wire_trash_prob(self, x: torch.Tensor) -> torch.Tensor:
+        """Return the 9-dim per-wire trash excitation probabilities per event.
+        Order: [met, ele_t0, ele_t1, mu_t0, mu_t1, jet0_t0, jet0_t1, jet1_t0, jet1_t1]."""
+        return torch.cat([self.met(x), self.ele(x), self.mu(x),
+                          self.jet0(x), self.jet1(x)], dim=-1)
 
-    def block_scores(
-        self,
-        x: torch.Tensor,
-        presence_mask: Optional[torch.Tensor] = None,
-    ) -> torch.Tensor:
+    def loss_background(self, x: torch.Tensor) -> torch.Tensor:
+        """Training objective: minimize mean per-wire P(|1⟩) on background events."""
+        return self.per_wire_trash_prob(x).mean()
+
+    @staticmethod
+    def anomaly_score(p_trash: np.ndarray, mu: np.ndarray, isig: np.ndarray) -> np.ndarray:
+        """S6 head: sum of top-2 positive per-wire z-scores.
+        Inputs:
+          p_trash: (N, 9) per-wire trash probabilities from `per_wire_trash_prob`.
+          mu, isig: (9,) background statistics fit on a held-out background set
+                    (isig = 1 / σ).
         """
-        Compute per-block scalar scores s(x) in R^4:
-          s_b = mean_{trash wires} (1 - <Z>)/2
+        z = np.clip((p_trash - mu) * isig, 0.0, None)
+        top2_idx = np.argpartition(-z, kth=1, axis=1)[:, :2]
+        return np.take_along_axis(z, top2_idx, axis=1).sum(axis=1)
 
-        presence_mask (optional): shape (batch, 4) with 0/1 to gate block contribution
-          order: [met, ele, mu, jet]
-        If None: assumes all present (ones).
-        """
-        z = self.encoder(x)
 
-        met_s = _trash_excitation_from_z(z["met"]).mean(dim=1)
-        ele_s = _trash_excitation_from_z(z["ele"]).mean(dim=1)
-        mu_s  = _trash_excitation_from_z(z["mu"]).mean(dim=1)
-        jet_s = _trash_excitation_from_z(z["jet"]).mean(dim=1)
-
-        s = torch.stack([met_s, ele_s, mu_s, jet_s], dim=1).to(torch.float64)
-
-        if presence_mask is not None:
-            s = s * presence_mask.to(s.dtype)
-
-        return s
-
-    def loss_background_only(
-        self,
-        x: torch.Tensor,
-        presence_mask: Optional[torch.Tensor] = None,
-        reduce: str = "mean",
-    ) -> torch.Tensor:
-        """
-        Background-only QAE-style loss:
-          L = mean_b s_b  (averaged over PRESENT blocks only)
-        """
-        s = self.block_scores(x, presence_mask=None)
-
-        if presence_mask is not None:
-            presence_mask = presence_mask.to(s.dtype).to(s.device)
-            s_masked = s * presence_mask
-            n_present = presence_mask.sum(dim=1).clamp(min=1.0)
-            per_event = s_masked.sum(dim=1) / n_present
-        else:
-            per_event = s.mean(dim=1)
-
-        if reduce == "mean":
-            return per_event.mean()
-        if reduce == "sum":
-            return per_event.sum()
-        if reduce == "none":
-            return per_event
-        raise ValueError(f"Unknown reduce={reduce!r}")
-
-    @torch.no_grad()
-    def fit_background_stats(
-        self,
-        scores_bg: torch.Tensor,
-        use_full_cov: bool = True,
-        ridge: float = 1e-3,
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
-        """
-        Fit mu and precision = Sigma^{-1} from background block scores.
-        """
-        s = scores_bg.to(torch.float64)
-        mu = s.mean(dim=0)
-
-        xc = s - mu
-        if use_full_cov:
-            cov = (xc.T @ xc) / max(s.shape[0] - 1, 1)
-            cov = cov + ridge * torch.eye(4, dtype=torch.float64, device=cov.device)
-            precision = torch.linalg.pinv(cov)
-        else:
-            var = xc.pow(2).mean(dim=0) + ridge
-            precision = torch.diag(1.0 / var)
-
-        self.mu.copy_(mu)
-        self.precision.copy_(precision)
-        self._stats_fitted = True
-        return mu, precision
-
-    def anomaly_score(
-        self,
-        x: torch.Tensor,
-        presence_mask: Optional[torch.Tensor] = None,
-    ) -> torch.Tensor:
-        """
-        Option B: Mahalanobis score in R^4 block-score space:
-          S(x) = 0.5 * (s - mu)^T Precision (s - mu)
-        """
-        if not self._stats_fitted:
-            raise RuntimeError("Background stats not fitted. Call fit_background_stats(...) first.")
-
-        s = self.block_scores(x, presence_mask=presence_mask).to(torch.float64)
-        d = s - self.mu.unsqueeze(0)
-        q = torch.einsum("bi,ij,bj->b", d, self.precision, d)
-        return 0.5 * q
+if __name__ == "__main__":
+    # Sanity check: build the model and encode a random batch.
+    torch.set_default_dtype(torch.float64)
+    m = QAEFast()
+    n_params = sum(p.numel() for p in m.parameters())
+    print(f"QAE (Fast) built. Trainable parameters: {n_params}")   # → 23
+    x = normalize_features(np.random.uniform(0, 100, (4, 56)))
+    x_t = torch.tensor(x, dtype=torch.float64)
+    p = m.per_wire_trash_prob(x_t).detach().numpy()
+    print(f"Per-wire trash probabilities: shape {p.shape}, e.g. {p[0].round(4)}")

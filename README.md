@@ -16,12 +16,12 @@ hardware-aware-quantum-autoencoders/
 
 ### `Training/`
 
-PyTorch training and evaluation for the two paper models, plus the shared H5 loader:
+PyTorch training and evaluation for the two paper models:
 
-- `models/hybrid_quantum_vae.py` — quantum encoder (56 → 32) + classical MLP decoder + latent scorer.
-- `models/qae.py` — trash-qubit quantum autoencoder (1-4-4-5-5 partition, depth 1, RX-only).
-- `models/quantum_encoding.py` — HDF5 loader and physics normalizer.
-- `training.py` / `eval.py` — train and evaluate `--model-type {hybrid_vae, qae}`.
+- `models/hybrid_vae.py` — `HybridVAECorrelator`: quantum encoder (56 → 32) + classical MLP decoder + latent scorer.
+- `models/qae.py` — `QAEFast`: trash-qubit quantum autoencoder (1-4-4-5-5 partition, depth 1, RX-only). Also exports the shared `normalize_features()` physics normalizer.
+- `train_hybrid_vae.py` / `train_qae.py` — per-model training scripts.
+- `eval.py` — evaluate a checkpoint on background + 4 BSM signals (auto-detects model type).
 
 ### `HLS/`
 
