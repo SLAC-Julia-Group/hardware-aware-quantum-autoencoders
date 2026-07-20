@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+
+# Training outputs
+Training/outputs/
+Training/**/outputs/
+*.pt
+*.ckpt
+*.h5
+
+# HLS build artefacts
+HLS/**/firmware/build/
+HLS/**/firmware/submodules/
+HLS/**/firmware/shared/tn4ad/data/inputs/
+*.log
+*.jou
+*.pb
+*.zip
+xsim.dir/
+.Xil/
+
+# Notebooks
+.ipynb_checkpoints/
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+*.swp

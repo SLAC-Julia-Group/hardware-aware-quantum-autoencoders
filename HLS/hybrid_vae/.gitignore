@@ -1,0 +1,42 @@
+# Large input data (download separately)
+firmware/shared/tn4ad/data/inputs/
+firmware/shared/tn4ad/data/results_csim/
+
+# Generated IP archives
+firmware/shared/tn4ad/ip/*.zip
+
+# HLS / Vivado build artifacts
+firmware/build/
+firmware/logs/
+*.log
+*.jou
+.Xil/
+.crashReporter/
+
+# Backups
+*.bak
+*.bak_*
+
+# Object / binary
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.exe
+a.out
+
+# CSV / dat (assume large, can be overridden per-file)
+*.csv
+*.dat
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+*.swp
+
+# Python
+__pycache__/
+*.pyc
+firmware/submodules/
